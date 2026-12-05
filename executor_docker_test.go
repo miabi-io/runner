@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -603,6 +604,36 @@ func TestBuildStepNoCache(t *testing.T) {
 			}
 			if tc.notWant != "" && fc.called(tc.notWant) {
 				t.Errorf("build command must not carry %q: %v", tc.notWant, fc.calls)
+			}
+		})
+	}
+}
+
+type exitCommander struct {
+	fakeCommander
+	code int
+	err  error
+}
+
+func (f *exitCommander) run(context.Context, string, []string, func(string), string, ...string) (int, error) {
+	return f.code, f.err
+}
+
+func TestGitCheckoutErrorNamesTheExitStatus(t *testing.T) {
+	cases := []struct {
+		name string
+		code int
+		err  error
+		want string
+	}{
+		{"non-zero exit", 128, nil, "git clone failed: exit status 128"},
+		{"failed to start", -1, errors.New("exec: \"git\": executable file not found"), "git clone failed: exec: \"git\": executable file not found"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := gitCheckout(context.Background(), &exitCommander{code: c.code, err: c.err}, "git", t.TempDir(), proto.JobSpec{SourceURL: "x"}, func(string) {})
+			if err == nil || err.Error() != c.want {
+				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 		})
 	}

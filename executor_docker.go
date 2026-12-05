@@ -335,10 +335,7 @@ func (r *dockerJobRun) multiPlatformBuilder(ctx context.Context, log func(string
 		if inspect() == nil {
 			return multiPlatformBuilder, nil
 		}
-		if err == nil {
-			err = fmt.Errorf("exit %d", code)
-		}
-		return "", fmt.Errorf("create buildx builder: %w", err)
+		return "", fmt.Errorf("create buildx builder: %w", runErr(code, err))
 	}
 	return multiPlatformBuilder, nil
 }
