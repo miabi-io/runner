@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.25-alpine AS build
+FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -36,7 +36,7 @@ LABEL org.opencontainers.image.title="Miabi Runner" \
       org.opencontainers.image.url="https://github.com/miabi-io/runner" \
       org.opencontainers.image.source="https://github.com/miabi-io/runner" \
       org.opencontainers.image.documentation="https://github.com/miabi-io/runner#readme" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
 
 RUN apk add --no-cache ca-certificates docker-cli docker-cli-buildx git
 COPY --from=build /miabi-runner /usr/local/bin/miabi-runner
