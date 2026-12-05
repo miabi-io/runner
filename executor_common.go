@@ -303,14 +303,22 @@ type commander interface {
 func gitCheckout(ctx context.Context, cmd commander, gitBin, workdir string, job proto.JobSpec, log func(string)) error {
 	log("cloning source")
 	if code, err := cmd.run(ctx, "", nil, log, gitBin, "clone", job.SourceURL, workdir); err != nil || code != 0 {
-		return fmt.Errorf("git clone failed (exit %d): %w", code, err)
+		return fmt.Errorf("git clone failed: %w", runErr(code, err))
 	}
 	if job.Commit != "" {
 		if code, err := cmd.run(ctx, workdir, nil, log, gitBin, "checkout", "--detach", job.Commit); err != nil || code != 0 {
-			return fmt.Errorf("git checkout %s failed (exit %d): %w", job.Commit, code, err)
+			return fmt.Errorf("git checkout %s failed: %w", job.Commit, runErr(code, err))
 		}
 	}
 	return nil
+}
+
+// runErr folds commander.run's result into one error, since a non-zero exit comes back with a nil error.
+func runErr(code int, err error) error {
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("exit status %d", code)
 }
 
 func writeDockerConfig(dir, registry, user, token string) error {
