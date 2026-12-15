@@ -9,7 +9,7 @@ ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /miabi-runner .
 
 # pack CLI lets the runner build buildpack apps, not just Dockerfiles.
-FROM alpine:3.21 AS pack
+FROM alpine:3.25 AS pack
 ARG PACK_VERSION=0.40.7
 ARG TARGETARCH
 # hadolint ignore=DL3018
@@ -25,7 +25,7 @@ RUN set -eux; \
     chmod +x /usr/local/bin/pack; \
     /usr/local/bin/pack version
 
-FROM alpine:3.20
+FROM alpine:3.25
 # Re-declare in this stage so ${VERSION} is in scope for the label below.
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="Miabi Runner" \

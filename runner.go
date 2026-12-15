@@ -21,9 +21,11 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
 	"net/http"
 	"runtime"
+	"time"
 
 	"github.com/hashicorp/yamux"
 	"github.com/jkaninda/logger"
@@ -39,23 +41,35 @@ type Config struct {
 	ControlURL string // e.g. https://miabi.example.com
 	Token      string // registration token (mbr_...)
 	Insecure   bool   // skip TLS verification of the control plane
+	CACert     string // PEM, base64 PEM or path of the CA that signed the control plane's certificate
+	TLS        *tls.Config
 	Version    string // runner build version, reported to the control plane
 	Builder    string // build backend: "docker" (default) or "buildkit" (rootless)
+	// PruneAfter drops docker build cache and dangling images unused this long; 0 turns pruning off.
+	PruneAfter time.Duration
 }
 
 // Run stays registered until ctx is cancelled, reconnecting with exponential backoff.
 func Run(ctx context.Context, cfg Config) error {
 	var exec Executor
 	if cfg.Builder == "buildkit" {
-		exec = newBuildkitExecutor()
+		bk := newBuildkitExecutor()
+		go housekeep(ctx, bk.workRoot, nil)
+		exec = bk
 	} else {
 		docker := newDockerExecutor()
 		docker.checkHostPaths()
+		var prune func(context.Context)
+		if cfg.PruneAfter > 0 {
+			prune = docker.prune(cfg.PruneAfter)
+		}
+		go housekeep(ctx, docker.workRoot, prune)
 		exec = docker
 	}
 	opts := wstunnel.ClientOptions{
 		URL:      wstunnel.URL(cfg.ControlURL, connectPath),
 		Header:   authHeader(cfg),
+		Dialer:   tlsDialer(cfg),
 		Insecure: cfg.Insecure,
 		OnConnect: func() {
 			logger.Info("connected to control plane", "control_url", cfg.ControlURL)

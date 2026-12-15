@@ -89,8 +89,7 @@ func contextDir(workdir string, cfg *proto.BuildConfig) (string, error) {
 		return "", fmt.Errorf("build context %q must be relative to the repository root", rel)
 	}
 	abs := filepath.Join(workdir, rel)
-	// Join cleans the result, so a contained path keeps workdir as its prefix.
-	if abs != workdir && !strings.HasPrefix(abs, workdir+string(filepath.Separator)) {
+	if !within(workdir, abs) {
 		return "", fmt.Errorf("build context %q escapes the repository", rel)
 	}
 	info, err := os.Stat(abs)
@@ -100,7 +99,47 @@ func contextDir(workdir string, cfg *proto.BuildConfig) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("build context %q is not a directory", rel)
 	}
+	// The builder follows a symlinked context, so a committed `ctx -> /` would send the runner's filesystem.
+	if !resolvesWithin(workdir, abs) {
+		return "", fmt.Errorf("build context %q escapes the repository through a symlink", rel)
+	}
 	return abs, nil
+}
+
+// checkDockerfile refuses a Dockerfile outside the repository, including through a symlink: its parse errors echo its lines.
+func checkDockerfile(workdir string, cfg *proto.BuildConfig) error {
+	rel := dockerfilePath(cfg)
+	if filepath.IsAbs(rel) {
+		return fmt.Errorf("dockerfile %q must be relative to the repository root", rel)
+	}
+	abs := filepath.Join(workdir, rel)
+	if !within(workdir, abs) {
+		return fmt.Errorf("dockerfile %q escapes the repository", rel)
+	}
+	if _, err := os.Lstat(abs); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if !resolvesWithin(workdir, abs) {
+		return fmt.Errorf("dockerfile %q escapes the repository through a symlink", rel)
+	}
+	return nil
+}
+
+// within is lexical: Join cleans the path, so a contained one keeps root as its prefix.
+func within(root, path string) bool {
+	return path == root || strings.HasPrefix(path, root+string(filepath.Separator))
+}
+
+func resolvesWithin(root, path string) bool {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	return within(realRoot, real)
 }
 
 func sortedKeys(m map[string]string) []string {
@@ -380,6 +419,9 @@ func (execCommander) loginStdin(ctx context.Context, secret, name string, args .
 	return cmd.Run()
 }
 
+// maxLogLine bounds one log frame; output with no newline (binary, \r progress) would otherwise buffer without limit.
+const maxLogLine = 16 << 10
+
 // lineWriter splits streamed output into lines and emits each via a callback.
 type lineWriter struct {
 	emit func(string)
@@ -389,19 +431,38 @@ type lineWriter struct {
 func (w *lineWriter) Write(p []byte) (int, error) {
 	w.buf = append(w.buf, p...)
 	for {
-		i := bytes.IndexByte(w.buf, '\n')
+		i := bytes.IndexAny(w.buf, "\r\n")
 		if i < 0 {
+			if len(w.buf) >= maxLogLine {
+				w.emit(string(w.buf[:maxLogLine]))
+				w.buf = w.buf[maxLogLine:]
+				continue
+			}
 			break
 		}
+		if i > maxLogLine {
+			w.emit(string(w.buf[:maxLogLine]))
+			w.buf = w.buf[maxLogLine:]
+			continue
+		}
+		end := i + 1
+		if w.buf[i] == '\r' {
+			if i+1 == len(w.buf) {
+				break // a \r\n may be split across writes
+			}
+			if w.buf[i+1] == '\n' {
+				end++
+			}
+		}
 		w.emit(string(w.buf[:i]))
-		w.buf = w.buf[i+1:]
+		w.buf = w.buf[end:]
 	}
 	return len(p), nil
 }
 
 func (w *lineWriter) flush() {
-	if len(w.buf) > 0 {
-		w.emit(string(w.buf))
-		w.buf = nil
+	if line := strings.TrimSuffix(string(w.buf), "\r"); line != "" {
+		w.emit(line)
 	}
+	w.buf = nil
 }

@@ -43,6 +43,14 @@ func runJob(ctx context.Context, stream io.ReadWriter, exec Executor) error {
 		logger.Warn("could not read the job spec", "error", err)
 		return err
 	}
+	// The control plane writes nothing after the spec and cancels a run by closing the stream, so a read returning means stop.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		_, _ = io.Copy(io.Discard, stream)
+		cancel()
+	}()
+
 	fw := proto.NewFrameWriter(stream)
 	fields := jobFields(job)
 	ref := jobRef(job)

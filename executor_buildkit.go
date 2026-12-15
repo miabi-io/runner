@@ -55,9 +55,10 @@ func (e *buildkitExecutor) Begin(ctx context.Context, job proto.JobSpec, log fun
 	if err != nil {
 		return nil, fmt.Errorf("create workspace: %w", err)
 	}
+	trackJobDir(workdir)
 	if job.SourceURL != "" {
 		if err := gitCheckout(ctx, e.cmd, e.git, workdir, job, log); err != nil {
-			_ = os.RemoveAll(workdir)
+			releaseJobDir(workdir)
 			return nil, err
 		}
 	}
@@ -67,12 +68,13 @@ func (e *buildkitExecutor) Begin(ctx context.Context, job proto.JobSpec, log fun
 
 		cfgDir, err := os.MkdirTemp(e.workRoot, fmt.Sprintf("miabi-auth-%d-", job.RunID))
 		if err != nil {
-			_ = os.RemoveAll(workdir)
+			releaseJobDir(workdir)
 			return nil, fmt.Errorf("create registry auth dir: %w", err)
 		}
+		trackJobDir(cfgDir)
 		if err := writeDockerConfig(cfgDir, env["MIABI_REGISTRY"], env["MIABI_REGISTRY_USER"], env["MIABI_REGISTRY_TOKEN"]); err != nil {
-			_ = os.RemoveAll(cfgDir)
-			_ = os.RemoveAll(workdir)
+			releaseJobDir(cfgDir)
+			releaseJobDir(workdir)
 			return nil, fmt.Errorf("write registry config: %w", err)
 		}
 		run.cfgDir = cfgDir
@@ -88,10 +90,8 @@ type buildkitJobRun struct {
 }
 
 func (r *buildkitJobRun) Close() {
-	_ = os.RemoveAll(r.workdir)
-	if r.cfgDir != "" {
-		_ = os.RemoveAll(r.cfgDir)
-	}
+	releaseJobDir(r.workdir)
+	releaseJobDir(r.cfgDir)
 }
 
 func (r *buildkitJobRun) Step(ctx context.Context, step proto.StepSpec, log func(string)) (StepResult, error) {
@@ -119,6 +119,9 @@ func (r *buildkitJobRun) build(ctx context.Context, step proto.StepSpec, log fun
 
 	cdir, err := contextDir(r.workdir, step.Build)
 	if err != nil {
+		return StepResult{}, err
+	}
+	if err := checkDockerfile(r.workdir, step.Build); err != nil {
 		return StepResult{}, err
 	}
 	buildArgs := []string{

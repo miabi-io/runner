@@ -96,6 +96,10 @@ func TestDockerMultiPlatformUsesTheDaemonWhenItCan(t *testing.T) {
 	if !fc.called("buildx build --platform linux/amd64,linux/arm64") {
 		t.Errorf("buildx build wrong: %v", fc.calls)
 	}
+	run.Close()
+	if !fc.called("capture docker image rm reg.example.com/ws-42/web:6") {
+		t.Errorf("the daemon keeps the pushed image, so the job must remove it: %v", fc.calls)
+	}
 }
 
 func TestBuildpackRefusesPlatforms(t *testing.T) {

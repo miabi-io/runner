@@ -120,7 +120,7 @@ func selfContainerID() string {
 		return ""
 	}
 	if f, err := os.Open("/proc/self/mountinfo"); err == nil {
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		if id := containerIDFromMountinfo(f); id != "" {
 			return id
 		}

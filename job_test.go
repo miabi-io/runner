@@ -56,7 +56,7 @@ func (f fakeRun) Step(_ context.Context, step proto.StepSpec, log func(string)) 
 func drive(t *testing.T, job proto.JobSpec, exec Executor) []proto.Frame {
 	t.Helper()
 	cp, runner := net.Pipe()
-	defer cp.Close()
+	defer func() { _ = cp.Close() }()
 
 	done := make(chan struct{})
 	go func() {
