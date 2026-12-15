@@ -25,6 +25,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	goutils "github.com/jkaninda/go-utils"
 	"github.com/jkaninda/logger"
@@ -47,12 +48,19 @@ func main() {
 		ControlURL: controlURL,
 		Token:      token,
 		Insecure:   insecure,
+		CACert:     goutils.Env("MIABI_CA_CERT", ""),
 		Version:    version,
 		Builder:    goutils.Env("MIABI_RUNNER_BUILDER", "docker"),
+		PruneAfter: pruneAfter(),
 	}
 	if cfg.ControlURL == "" || cfg.Token == "" {
 		logger.Fatal("MIABI_CONTROL_URL and MIABI_RUNNER_TOKEN are required")
 	}
+	tlsCfg, err := clientTLS(cfg)
+	if err != nil {
+		logger.Fatal("invalid TLS configuration", "error", err)
+	}
+	cfg.TLS = tlsCfg
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -62,4 +70,18 @@ func main() {
 		logger.Fatal("runner error", "error", err)
 	}
 	logger.Info("runner stopped")
+}
+
+// pruneAfter reads MIABI_RUNNER_PRUNE_AFTER; 0 turns pruning off.
+func pruneAfter() time.Duration {
+	v := goutils.Env("MIABI_RUNNER_PRUNE_AFTER", "")
+	if v == "" {
+		return defaultPruneAfter
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		logger.Warn("invalid MIABI_RUNNER_PRUNE_AFTER, using the default", "value", v, "default", defaultPruneAfter)
+		return defaultPruneAfter
+	}
+	return d
 }

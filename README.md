@@ -48,10 +48,12 @@ Or as a binary: `MIABI_CONTROL_URL=… MIABI_RUNNER_TOKEN=… ./miabi-runner`.
 |---|---|---|
 | `MIABI_CONTROL_URL` | yes | Control plane base URL (falls back to `MIABI_API_URL`) |
 | `MIABI_RUNNER_TOKEN` | yes | Registration token issued when the runner was added (`mbr_…`) |
-| `MIABI_RUNNER_INSECURE_SKIP_VERIFY` | no | Skip TLS verification of the control plane (dev only; default false) |
+| `MIABI_CA_CERT` | no | CA that signed the control plane's certificate: inline PEM, base64 PEM or a file path. The runner refuses to start if it is not a valid certificate |
+| `MIABI_RUNNER_INSECURE_SKIP_VERIFY` | no | Skip TLS verification of the control plane (last resort: prefer `MIABI_CA_CERT`; default false) |
 | `MIABI_RUNNER_BUILDER` | no | Build backend: `docker` (default; also runs container steps and **buildpack** builds) or `buildkit` (rootless/daemonless, Dockerfile-only, no docker.sock) |
 | `MIABI_RUNNER_DEFAULT_BUILDER` | no | CNB builder image used for buildpack builds when the job supplies none (default `paketobuildpacks/builder-jammy-base`) |
 | `MIABI_RUNNER_BUILDS_DIR` | no | Parent dir for per-job workspaces (checkout + build context). Default: OS temp dir. Prefer a real sized volume over `/tmp` (tmpfs/RAM or ephemeral overlay). **In a containerized docker-backend runner, put this on a host mount** (e.g. `-v /srv/miabi/builds:/srv/miabi/builds -e MIABI_RUNNER_BUILDS_DIR=/srv/miabi/builds`): the runner maps the workspace to its host path for container step `-v` mounts, and fails those steps with this hint when it is not on a mount. |
+| `MIABI_RUNNER_PRUNE_AFTER` | no | Docker backend: every 6 hours, remove build cache and dangling images unused for this long (default `168h`; `0` turns it off). Images a job builds are removed when the job ends |
 | `MIABI_DEV_MODE` | no | Debug logging (default false) |
 
 ## Builds

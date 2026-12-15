@@ -21,12 +21,15 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jkaninda/logger"
 	"github.com/miabi-io/runner/proto"
@@ -80,9 +83,10 @@ func (e *dockerExecutor) Begin(ctx context.Context, job proto.JobSpec, log func(
 	if err != nil {
 		return nil, fmt.Errorf("create workspace: %w", err)
 	}
+	trackJobDir(workdir)
 	if job.SourceURL != "" {
 		if err := gitCheckout(ctx, e.cmd, e.git, workdir, job, log); err != nil {
-			_ = os.RemoveAll(workdir)
+			releaseJobDir(workdir)
 			return nil, err
 		}
 	}
@@ -90,12 +94,12 @@ func (e *dockerExecutor) Begin(ctx context.Context, job proto.JobSpec, log func(
 	// Outside the workspace so it never enters a build context; world-writable so any step user can append.
 	envFile, err := os.CreateTemp(e.workRoot, fmt.Sprintf("miabi-env-%d-*.env", job.RunID))
 	if err != nil {
-		_ = os.RemoveAll(workdir)
+		releaseJobDir(workdir)
 		return nil, fmt.Errorf("create env file: %w", err)
 	}
 	_ = envFile.Close()
 	_ = os.Chmod(envFile.Name(), 0o666)
-	run.envFile = envFile.Name()
+	run.envFile = trackJobDir(envFile.Name())
 	if err := e.setupRegistryAuth(job, run, log); err != nil {
 		run.Close()
 		return nil, err
@@ -114,8 +118,9 @@ func (e *dockerExecutor) setupRegistryAuth(job proto.JobSpec, run *dockerJobRun,
 	if err != nil {
 		return fmt.Errorf("create registry auth dir: %w", err)
 	}
+	trackJobDir(cfgDir)
 	if err := writeDockerConfig(cfgDir, reg, user, token); err != nil {
-		_ = os.RemoveAll(cfgDir)
+		releaseJobDir(cfgDir)
 		return fmt.Errorf("write registry config: %w", err)
 	}
 	run.cfgDir = cfgDir
@@ -131,16 +136,19 @@ type dockerJobRun struct {
 	cfgDir  string // private DOCKER_CONFIG (per-job registry auth), a sibling of workdir
 	// envFile is a per-job KEY=VALUE file, exposed to steps as $MIABI_ENV.
 	envFile string
+	// built are the tags this job left in the daemon; kept until Close so later steps can run them.
+	built []string
 }
 
 func (r *dockerJobRun) Close() {
-	_ = os.RemoveAll(r.workdir)
-	if r.cfgDir != "" {
-		_ = os.RemoveAll(r.cfgDir)
+	if len(r.built) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		_, _ = r.e.cmd.capture(ctx, "", r.e.docker, append([]string{"image", "rm"}, r.built...)...)
+		cancel()
 	}
-	if r.envFile != "" {
-		_ = os.Remove(r.envFile)
-	}
+	releaseJobDir(r.workdir)
+	releaseJobDir(r.cfgDir)
+	releaseJobDir(r.envFile)
 }
 
 func (r *dockerJobRun) exportEnv(key, value string) {
@@ -236,6 +244,9 @@ func (r *dockerJobRun) build(ctx context.Context, step proto.StepSpec, log func(
 		if err != nil {
 			return StepResult{}, err
 		}
+		if err := checkDockerfile(r.workdir, step.Build); err != nil {
+			return StepResult{}, err
+		}
 		buildArgs = append(buildArgs, buildArgFlags(step.Build, "--build-arg", "")...)
 		rel := contextLabel(r.workdir, cdir)
 		buildArgs = append(buildArgs, rel)
@@ -256,6 +267,7 @@ func (r *dockerJobRun) build(ctx context.Context, step proto.StepSpec, log func(
 		return StepResult{Exit: code}, nil
 	}
 
+	r.built = append(r.built, tag)
 	digest, err := r.digest(ctx, tag)
 	if err != nil {
 		return StepResult{}, err
@@ -277,6 +289,9 @@ func (r *dockerJobRun) buildx(ctx context.Context, step proto.StepSpec, tag stri
 	}
 	cdir, err := contextDir(r.workdir, step.Build)
 	if err != nil {
+		return StepResult{}, err
+	}
+	if err := checkDockerfile(r.workdir, step.Build); err != nil {
 		return StepResult{}, err
 	}
 	meta := filepath.Join(r.workdir, ".miabi-build-metadata.json")
@@ -304,6 +319,8 @@ func (r *dockerJobRun) buildx(ctx context.Context, step proto.StepSpec, tag stri
 	} else if code != 0 {
 		return StepResult{Exit: code}, nil
 	}
+	// The containerd image store keeps a local copy of a pushed multi-platform build; elsewhere the removal is a no-op.
+	r.built = append(r.built, tag)
 	digest, err := r.e.readDigest(meta)
 	if err != nil {
 		return StepResult{}, fmt.Errorf("read build digest: %w", err)
@@ -357,7 +374,9 @@ func (r *dockerJobRun) container(ctx context.Context, step proto.StepSpec, log f
 	if err != nil {
 		return StepResult{}, err
 	}
-	args := []string{"run", "--rm", "-w", "/workspace", "-v", workspace + ":/workspace"}
+	cname := fmt.Sprintf("miabi-run-%d-%d-%s", r.job.RunID, step.Ordinal, randomSuffix())
+	args := []string{"run", "--rm", "-w", "/workspace", "-v", workspace + ":/workspace",
+		"--name", cname, "--label", "io.miabi.runner-run=" + strconv.FormatUint(uint64(r.job.RunID), 10)}
 
 	// `-e NAME` takes the value from our env, so a resolved secret never lands in a readable command line.
 	stepEnv := append([]string{}, r.job.Env...)
@@ -388,22 +407,54 @@ func (r *dockerJobRun) container(ctx context.Context, step proto.StepSpec, log f
 
 	name, cargs := r.authCmd(r.e.docker, args...)
 	code, err := r.e.cmd.run(ctx, "", childEnv, log, name, cargs...)
+	if ctx.Err() != nil {
+		// Killing the docker client leaves its container running, so a canceled step would outlive the job.
+		cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		_, _ = r.e.cmd.capture(cctx, "", r.e.docker, "rm", "-f", cname)
+		cancel()
+		return StepResult{}, ctx.Err()
+	}
 	if err != nil {
 		return StepResult{}, err
 	}
 	return StepResult{Exit: code}, nil
 }
 
-// digest reads the digest docker recorded for the just-pushed tag.
+const cleanupTimeout = 30 * time.Second
+
+func randomSuffix() string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// The image can carry digests from other repositories it was pushed to, so take the one for this job's repository.
 func (r *dockerJobRun) digest(ctx context.Context, tag string) (string, error) {
-	out, err := r.e.cmd.capture(ctx, "", r.e.docker, "inspect", "--format", "{{index .RepoDigests 0}}", tag)
+	out, err := r.e.cmd.capture(ctx, "", r.e.docker, "inspect", "--format", "{{range .RepoDigests}}{{println .}}{{end}}", tag)
 	if err != nil {
 		return "", fmt.Errorf("inspect digest: %w", err)
 	}
-	if _, d, ok := strings.Cut(out, "@"); ok && d != "" {
-		return d, nil // out is repo@sha256:…
+	if d := digestFor(r.job.Repository, strings.Fields(out)); d != "" {
+		return d, nil
 	}
 	return "", fmt.Errorf("no pushed digest for %s (got %q)", tag, out)
+}
+
+func digestFor(repository string, repoDigests []string) string {
+	want := normalizeRepo(repository)
+	for _, rd := range repoDigests {
+		if repo, d, ok := strings.Cut(rd, "@"); ok && d != "" && normalizeRepo(repo) == want {
+			return d
+		}
+	}
+	return ""
+}
+
+// normalizeRepo drops the prefixes docker hides for Docker Hub, so miabi/web and docker.io/miabi/web compare equal.
+func normalizeRepo(repo string) string {
+	repo = strings.TrimPrefix(repo, "docker.io/")
+	repo = strings.TrimPrefix(repo, "index.docker.io/")
+	return strings.TrimPrefix(repo, "library/")
 }
 
 // The pushed digest is the real identity deployed by; the tag is only a human-readable label.
