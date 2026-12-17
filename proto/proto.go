@@ -47,6 +47,8 @@ type JobSpec struct {
 	Deadline   time.Time  `json:"deadline"`      // hard job deadline (per-job cap)
 	// JobKey is set only for a runner advertising FeatureResume; it names the job across reconnects.
 	JobKey string `json:"job_key,omitempty"`
+	// Redact lists values the runner masks before buffering a line, so a replay after a control-plane restart stays clean.
+	Redact []string `json:"redact,omitempty"`
 	// Resume reattaches to the running job JobKey instead of starting one; every other field is ignored.
 	Resume *Resume `json:"resume,omitempty"`
 }

@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,9 +99,17 @@ func (j *journal) after(seq int64) (out []proto.Frame, lost int64, finished bool
 	return out, lost, j.closed, j.changed
 }
 
-type journalReporter struct{ j *journal }
+type journalReporter struct {
+	j      *journal
+	redact []string
+}
 
 func (r journalReporter) Log(step int, line string) error {
+	for _, s := range r.redact {
+		if s != "" {
+			line = strings.ReplaceAll(line, s, "••••")
+		}
+	}
 	r.j.add(proto.Frame{Type: proto.FrameLog, Step: step, Line: line})
 	return nil
 }
@@ -161,12 +170,14 @@ func (h *hostedJob) finish(now time.Time) {
 type jobHost struct {
 	exec Executor
 
-	mu   sync.Mutex
-	jobs map[string]*hostedJob
+	mu      sync.Mutex
+	jobs    map[string]*hostedJob
+	running map[*hostedJob]struct{}
+	wg      sync.WaitGroup
 }
 
 func newJobHost(exec Executor) *jobHost {
-	return &jobHost{exec: exec, jobs: map[string]*hostedJob{}}
+	return &jobHost{exec: exec, jobs: map[string]*hostedJob{}, running: map[*hostedJob]struct{}{}}
 }
 
 // serve handles one control-plane stream: a new job, or a reattach to a resumable one.
@@ -183,20 +194,26 @@ func (h *jobHost) serve(ctx context.Context, stream io.ReadWriter) error {
 
 	jobCtx, cancel := context.WithCancel(ctx)
 	job := &hostedJob{key: spec.JobKey, log: newJournal(), cancel: cancel}
-	if job.key != "" {
-		h.mu.Lock()
-		// A new dispatch of the same key means the control plane gave up on the old attempt.
-		if old := h.jobs[job.key]; old != nil {
-			old.cancel()
-		}
-		h.jobs[job.key] = job
-		h.mu.Unlock()
+	h.mu.Lock()
+	// A new dispatch of the same key means the control plane gave up on the old attempt.
+	if old := h.jobs[job.key]; job.key != "" && old != nil {
+		old.cancel()
 	}
+	if job.key != "" {
+		h.jobs[job.key] = job
+	}
+	h.running[job] = struct{}{}
+	h.wg.Add(1)
+	h.mu.Unlock()
 	go func() {
+		defer h.wg.Done()
 		defer cancel()
-		_ = runJob(jobCtx, spec, h.exec, journalReporter{job.log})
+		_ = runJob(jobCtx, spec, h.exec, journalReporter{j: job.log, redact: spec.Redact})
 		job.log.close()
 		job.finish(time.Now())
+		h.mu.Lock()
+		delete(h.running, job)
+		h.mu.Unlock()
 	}()
 	return h.stream(job, stream, dec, 0)
 }
@@ -278,6 +295,16 @@ func (h *jobHost) reap(now time.Time) {
 			job.cancel()
 		}
 	}
+}
+
+// stopAll cancels every running job and waits for them to finish.
+func (h *jobHost) stopAll() {
+	h.mu.Lock()
+	for job := range h.running {
+		job.cancel()
+	}
+	h.mu.Unlock()
+	h.wg.Wait()
 }
 
 func (h *jobHost) reapLoop(ctx context.Context) {
