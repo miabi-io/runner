@@ -66,6 +66,8 @@ func Run(ctx context.Context, cfg Config) error {
 		go housekeep(ctx, docker.workRoot, prune)
 		exec = docker
 	}
+	host := newJobHost(exec)
+	go host.reapLoop(ctx)
 	opts := wstunnel.ClientOptions{
 		URL:      wstunnel.URL(cfg.ControlURL, connectPath),
 		Header:   authHeader(cfg),
@@ -79,20 +81,21 @@ func Run(ctx context.Context, cfg Config) error {
 		},
 	}
 
-	return wstunnel.Serve(ctx, opts, func(connCtx context.Context, sess *yamux.Session) error {
+	return wstunnel.Serve(ctx, opts, func(_ context.Context, sess *yamux.Session) error {
 		for {
 			stream, err := sess.AcceptStream()
 			if err != nil {
 				return err
 			}
-			go serveJob(connCtx, stream, exec)
+			// The process context, not the tunnel's: a resumable job keeps running when the tunnel drops.
+			go serveStream(ctx, host, stream)
 		}
 	})
 }
 
-func serveJob(ctx context.Context, stream net.Conn, exec Executor) {
+func serveStream(ctx context.Context, host *jobHost, stream net.Conn) {
 	defer func() { _ = stream.Close() }()
-	_ = runJob(ctx, stream, exec)
+	_ = host.serve(ctx, stream)
 }
 
 // The control plane records these platform facts and uses them for label/arch scheduling.
@@ -102,6 +105,6 @@ func authHeader(cfg Config) http.Header {
 	h.Set("X-Runner-OS", runtime.GOOS)
 	h.Set("X-Runner-Arch", runtime.GOARCH)
 	h.Set("X-Runner-Version", cfg.Version)
-	h.Set(proto.HeaderFeatures, proto.FeatureMultiPlatform)
+	h.Set(proto.HeaderFeatures, proto.FeatureMultiPlatform+","+proto.FeatureResume)
 	return h
 }

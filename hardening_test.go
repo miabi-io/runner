@@ -138,7 +138,7 @@ func TestRunJobStopsWhenTheControlPlaneClosesTheStream(t *testing.T) {
 	started := make(chan struct{})
 	exec := cancelAwareExecutor{started: started}
 	done := make(chan error, 1)
-	go func() { done <- runJob(context.Background(), runner, exec) }()
+	go func() { done <- newJobHost(exec).serve(context.Background(), runner) }()
 
 	if err := proto.WriteJob(cp, proto.JobSpec{RunID: 9, Steps: []proto.StepSpec{{Ordinal: 0, Name: "slow"}}}); err != nil {
 		t.Fatal(err)

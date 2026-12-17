@@ -45,7 +45,24 @@ type JobSpec struct {
 	Steps      []StepSpec `json:"steps"`
 	Env        []string   `json:"env,omitempty"` // KEY=VALUE, non-secret MIABI_* context
 	Deadline   time.Time  `json:"deadline"`      // hard job deadline (per-job cap)
+	// JobKey is set only for a runner advertising FeatureResume; it names the job across reconnects.
+	JobKey string `json:"job_key,omitempty"`
+	// Resume reattaches to the running job JobKey instead of starting one; every other field is ignored.
+	Resume *Resume `json:"resume,omitempty"`
 }
+
+// Resume asks for the frames after sequence number After, then the live ones.
+type Resume struct {
+	After int64 `json:"after"`
+}
+
+// Control is what the control plane may write after the spec on a resumable job stream.
+type Control struct {
+	Cancel bool `json:"cancel,omitempty"`
+}
+
+// WriteControl writes one control message on a job stream.
+func WriteControl(w io.Writer, c Control) error { return json.NewEncoder(w).Encode(c) }
 
 // StepSpec is one step of a run, executed in an isolated container on the runner.
 type StepSpec struct {
@@ -92,6 +109,9 @@ const HeaderFeatures = "X-Runner-Features"
 // FeatureMultiPlatform means the runner honours BuildConfig.Platforms.
 const FeatureMultiPlatform = "multi-platform"
 
+// FeatureResume means a job with a JobKey survives a dropped tunnel and is cancelled only by a Control message.
+const FeatureResume = "resume"
+
 // FrameType is the kind of report a runner sends back.
 type FrameType string
 
@@ -111,6 +131,8 @@ type Frame struct {
 	Exit   int       `json:"exit,omitempty"`   // FrameResult exit code
 	Digest string    `json:"digest,omitempty"` // FrameResult image digest (sha256:…)
 	Error  string    `json:"error,omitempty"`  // FrameError
+	// Seq numbers a resumable job's frames from 1; 0 is a note outside the sequence, never deduplicated.
+	Seq int64 `json:"seq,omitempty"`
 }
 
 // WriteJob writes the single JobSpec that opens a job stream.
@@ -130,6 +152,9 @@ type FrameWriter struct{ enc *json.Encoder }
 func NewFrameWriter(w io.Writer) *FrameWriter { return &FrameWriter{enc: json.NewEncoder(w)} }
 
 func (fw *FrameWriter) emit(f Frame) error { return fw.enc.Encode(f) }
+
+// Frame writes an already built frame, keeping its sequence number.
+func (fw *FrameWriter) Frame(f Frame) error { return fw.emit(f) }
 
 // Log streams one output line for a step.
 func (fw *FrameWriter) Log(step int, line string) error {
