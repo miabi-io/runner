@@ -108,6 +108,8 @@ jobs:
           done
 
   publish-version:
+    # A prerelease (v0.4.0-rc.1) must not be offered to installs checking for runner updates.
+    if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     needs: [goreleaser, image]
     permissions:
