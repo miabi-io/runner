@@ -21,7 +21,6 @@ package main
 
 import (
 	"context"
-	"io"
 	"time"
 
 	"github.com/jkaninda/logger"
@@ -37,21 +36,15 @@ const (
 
 const jobLog = -1
 
-func runJob(ctx context.Context, stream io.ReadWriter, exec Executor) error {
-	job, err := proto.ReadJob(stream)
-	if err != nil {
-		logger.Warn("could not read the job spec", "error", err)
-		return err
-	}
-	// The control plane writes nothing after the spec and cancels a run by closing the stream, so a read returning means stop.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		_, _ = io.Copy(io.Discard, stream)
-		cancel()
-	}()
+type reporter interface {
+	Log(step int, line string) error
+	Step(ordinal int, status string) error
+	Result(step int, digest string, exit int) error
+	Done(status string) error
+	Err(msg string) error
+}
 
-	fw := proto.NewFrameWriter(stream)
+func runJob(ctx context.Context, job proto.JobSpec, exec Executor, fw reporter) error {
 	fields := jobFields(job)
 	ref := jobRef(job)
 	started := time.Now()
