@@ -59,6 +59,13 @@ func (g *gatedExecutor) Step(ctx context.Context, _ proto.StepSpec, log func(str
 	}
 }
 
+func testHost(t *testing.T, exec Executor) *jobHost {
+	t.Helper()
+	h := newJobHost(exec)
+	t.Cleanup(h.stopAll)
+	return h
+}
+
 type cpConn struct {
 	conn net.Conn
 	dec  *json.Decoder
@@ -111,7 +118,7 @@ func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
 
 func TestResumableJobSurvivesDroppedStream(t *testing.T) {
 	g := newGated()
-	host := newJobHost(g)
+	host := testHost(t, g)
 	first := open(t, host, keyed("pipeline:1"))
 	g.release <- struct{}{}
 	seen := first.nextLog(t)
@@ -145,7 +152,7 @@ func TestResumableJobSurvivesDroppedStream(t *testing.T) {
 
 func TestLegacyJobStopsWhenStreamCloses(t *testing.T) {
 	g := newGated()
-	c := open(t, newJobHost(g), proto.JobSpec{Steps: []proto.StepSpec{{Ordinal: 0, Name: "tick"}}})
+	c := open(t, testHost(t, g), proto.JobSpec{Steps: []proto.StepSpec{{Ordinal: 0, Name: "tick"}}})
 	g.release <- struct{}{}
 	c.nextLog(t)
 	_ = c.conn.Close()
@@ -154,7 +161,7 @@ func TestLegacyJobStopsWhenStreamCloses(t *testing.T) {
 
 func TestControlCancelStopsResumableJob(t *testing.T) {
 	g := newGated()
-	c := open(t, newJobHost(g), keyed("pipeline:2"))
+	c := open(t, testHost(t, g), keyed("pipeline:2"))
 	g.release <- struct{}{}
 	c.nextLog(t)
 	if err := proto.WriteControl(c.conn, proto.Control{Cancel: true}); err != nil {
@@ -172,7 +179,7 @@ func TestControlCancelStopsResumableJob(t *testing.T) {
 }
 
 func TestResumeUnknownJobFails(t *testing.T) {
-	c := open(t, newJobHost(newGated()), proto.JobSpec{JobKey: "pipeline:9", Resume: &proto.Resume{}})
+	c := open(t, testHost(t, newGated()), proto.JobSpec{JobKey: "pipeline:9", Resume: &proto.Resume{}})
 	if f := c.next(t); f.Type != proto.FrameError {
 		t.Fatalf("first frame = %+v, want an error", f)
 	}
@@ -183,7 +190,7 @@ func TestResumeUnknownJobFails(t *testing.T) {
 
 func TestReapCancelsAbandonedJob(t *testing.T) {
 	g := newGated()
-	host := newJobHost(g)
+	host := testHost(t, g)
 	c := open(t, host, keyed("pipeline:3"))
 	g.release <- struct{}{}
 	c.nextLog(t)
@@ -228,7 +235,7 @@ func TestJournalReportsTrimmedFrames(t *testing.T) {
 
 func TestRedispatchReplacesTheOldAttempt(t *testing.T) {
 	old := newGated()
-	host := newJobHost(old)
+	host := testHost(t, old)
 	first := open(t, host, keyed("pipeline:4"))
 	old.release <- struct{}{}
 	first.nextLog(t)
@@ -244,5 +251,13 @@ func TestRedispatchReplacesTheOldAttempt(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+func TestRedactMasksLinesBeforeTheyAreBuffered(t *testing.T) {
+	exec := fakeExecutor{results: map[int]StepResult{0: {}}, logs: map[int]string{0: "token=s3cret ok"}}
+	c := open(t, testHost(t, exec), proto.JobSpec{JobKey: "pipeline:5", Redact: []string{"s3cret"}, Steps: []proto.StepSpec{{Ordinal: 0}}})
+	if f := c.nextLog(t); f.Line != "token=•••• ok" {
+		t.Fatalf("line = %q, want the secret masked", f.Line)
 	}
 }

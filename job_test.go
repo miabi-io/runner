@@ -60,7 +60,7 @@ func drive(t *testing.T, job proto.JobSpec, exec Executor) []proto.Frame {
 
 	done := make(chan struct{})
 	go func() {
-		_ = newJobHost(exec).serve(context.Background(), runner)
+		_ = testHost(t, exec).serve(context.Background(), runner)
 		_ = runner.Close()
 		close(done)
 	}()
