@@ -190,3 +190,27 @@ func TestBuildkitRegistryCache(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildkitTargetAndSecrets(t *testing.T) {
+	fc := &fakeCommander{}
+	e := newTestBuildkit(t, fc)
+	run, err := e.Begin(context.Background(), proto.JobSpec{RunID: 6, Repository: "reg.example.com/ws_42/app-1"}, func(string) {})
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	defer run.Close()
+	if _, err := run.Step(context.Background(), proto.StepSpec{Uses: "build", Build: &proto.BuildConfig{
+		Method: "dockerfile", Target: "runtime", BuildSecrets: map[string]string{"NPM_TOKEN": "s3cret-value"},
+	}}, func(string) {}); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if !fc.called("--opt target=runtime") || !fc.called("--secret id=NPM_TOKEN,env=MIABI_BUILD_SECRET_NPM_TOKEN") {
+		t.Errorf("buildctl flags wrong: %v", fc.calls)
+	}
+	if fc.called("s3cret-value") {
+		t.Error("a build secret value reached argv")
+	}
+	if !fc.inEnv("MIABI_BUILD_SECRET_NPM_TOKEN=s3cret-value") {
+		t.Errorf("secret not in the buildctl env: %v", fc.env)
+	}
+}

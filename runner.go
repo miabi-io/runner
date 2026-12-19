@@ -105,6 +105,6 @@ func authHeader(cfg Config) http.Header {
 	h.Set("X-Runner-OS", runtime.GOOS)
 	h.Set("X-Runner-Arch", runtime.GOARCH)
 	h.Set("X-Runner-Version", cfg.Version)
-	h.Set(proto.HeaderFeatures, proto.FeatureMultiPlatform+","+proto.FeatureResume)
+	h.Set(proto.HeaderFeatures, proto.FeatureMultiPlatform+","+proto.FeatureResume+","+proto.FeatureBuildOptions)
 	return h
 }

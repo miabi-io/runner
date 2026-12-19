@@ -638,3 +638,112 @@ func TestGitCheckoutErrorNamesTheExitStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildStepTargetAndSecrets(t *testing.T) {
+	fc := &fakeCommander{digestOut: "reg.example.com/ws-42/web@sha256:cafebabe"}
+	e := newTestExecutor(t, fc)
+	job := proto.JobSpec{RunID: 12, Repository: "reg.example.com/ws-42/web", Commit: "abcdef1234567890"}
+	run, err := e.Begin(context.Background(), job, func(string) {})
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	defer run.Close()
+
+	if _, err := run.Step(context.Background(), proto.StepSpec{Name: "build", Uses: "build", Build: &proto.BuildConfig{
+		Method:       "dockerfile",
+		Target:       "runtime",
+		BuildSecrets: map[string]string{"NPM_TOKEN": "s3cret-value"},
+	}}, func(string) {}); err != nil {
+		t.Fatalf("build step: %v", err)
+	}
+	if !fc.called("docker build -t reg.example.com/ws-42/web:12 --target runtime --secret id=NPM_TOKEN,env=MIABI_BUILD_SECRET_NPM_TOKEN .") {
+		t.Errorf("build command wrong: %v", fc.calls)
+	}
+	if fc.called("s3cret-value") {
+		t.Error("a build secret value reached argv")
+	}
+}
+
+func TestBuildStepSecretReachesBuildEnv(t *testing.T) {
+	fc := &recordEnvCommander{fakeCommander: fakeCommander{digestOut: "reg.example.com/ws-42/web@sha256:cafebabe"}}
+	e := newTestExecutor(t, fc)
+	run, err := e.Begin(context.Background(), proto.JobSpec{RunID: 13, Repository: "reg.example.com/ws-42/web"}, func(string) {})
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	defer run.Close()
+	if _, err := run.Step(context.Background(), proto.StepSpec{Name: "build", Uses: "build", Build: &proto.BuildConfig{
+		Method: "dockerfile", BuildSecrets: map[string]string{"NPM_TOKEN": "s3cret-value"},
+	}}, func(string) {}); err != nil {
+		t.Fatalf("build step: %v", err)
+	}
+	if !slicesContains(fc.buildEnv, "MIABI_BUILD_SECRET_NPM_TOKEN=s3cret-value") || !slicesContains(fc.buildEnv, "DOCKER_BUILDKIT=1") {
+		t.Errorf("build env = %v", fc.buildEnv)
+	}
+}
+
+type recordEnvCommander struct {
+	fakeCommander
+	buildEnv []string
+}
+
+func (r *recordEnvCommander) run(ctx context.Context, dir string, env []string, log func(string), name string, args ...string) (int, error) {
+	if name == "docker" && len(args) > 0 && args[0] == "build" {
+		r.buildEnv = env
+	}
+	return r.fakeCommander.run(ctx, dir, env, log, name, args...)
+}
+
+func slicesContains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func TestBuildStepBuildpackUsesContext(t *testing.T) {
+	fc := &fakeCommander{digestOut: "reg.example.com/ws-42/web@sha256:cafebabe"}
+	e := newTestExecutor(t, fc)
+	run, err := e.Begin(context.Background(), proto.JobSpec{RunID: 14, Repository: "reg.example.com/ws-42/web"}, func(string) {})
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	defer run.Close()
+	wd := run.(*dockerJobRun).workdir
+	if err := os.MkdirAll(filepath.Join(wd, "services", "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.Step(context.Background(), proto.StepSpec{Name: "build", Uses: "build", Build: &proto.BuildConfig{
+		Method: "buildpack", Context: "services/web",
+	}}, func(string) {}); err != nil {
+		t.Fatalf("build step: %v", err)
+	}
+	if !fc.called("--path services/web") {
+		t.Errorf("pack path wrong: %v", fc.calls)
+	}
+}
+
+func TestBuildStepBuildpackRefusesDockerfileOptions(t *testing.T) {
+	for name, cfg := range map[string]*proto.BuildConfig{
+		"target":  {Method: "buildpack", Target: "runtime"},
+		"secrets": {Method: "buildpack", BuildSecrets: map[string]string{"K": "v"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fc := &fakeCommander{}
+			e := newTestExecutor(t, fc)
+			run, err := e.Begin(context.Background(), proto.JobSpec{RunID: 15, Repository: "reg.example.com/ws-42/web"}, func(string) {})
+			if err != nil {
+				t.Fatalf("Begin: %v", err)
+			}
+			defer run.Close()
+			if _, err := run.Step(context.Background(), proto.StepSpec{Name: "build", Uses: "build", Build: cfg}, func(string) {}); err == nil {
+				t.Fatal("want an error")
+			}
+			if fc.called("pack build") {
+				t.Error("pack ran anyway")
+			}
+		})
+	}
+}
