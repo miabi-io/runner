@@ -142,6 +142,9 @@ func TestMissingEmulators(t *testing.T) {
 }
 
 func TestRunnerAdvertisesMultiPlatform(t *testing.T) {
+	if got := authHeader(Config{Token: "t"}).Get(proto.HeaderFeatures); !strings.Contains(got, proto.FeatureBuildOptions) {
+		t.Errorf("%s = %q, want %s", proto.HeaderFeatures, got, proto.FeatureBuildOptions)
+	}
 	if got := authHeader(Config{Token: "t"}).Get(proto.HeaderFeatures); !strings.Contains(got, proto.FeatureMultiPlatform) {
 		t.Errorf("%s = %q, want %s", proto.HeaderFeatures, got, proto.FeatureMultiPlatform)
 	}

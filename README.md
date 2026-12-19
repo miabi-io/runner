@@ -67,6 +67,14 @@ root `Dockerfile` → Dockerfile build, otherwise buildpacks):
   (`docker` backend only; buildpacks need a Docker daemon). The builder image and
   extra buildpacks/build-env come from the job.
 
+The job can also name a build context (a monorepo folder), a Dockerfile inside
+it, a multi-stage `target` and build args. Build secrets reach BuildKit as
+`--secret id=NAME,env=…`: the value travels in the build process's environment,
+never on its command line, and a Dockerfile reads it with
+`RUN --mount=type=secret,id=NAME`. Buildpack builds take the context but refuse
+a target or secrets. Runners that support these advertise the `build-options`
+feature.
+
 ### Multi-platform images
 
 A Dockerfile build can target several platforms (a pipeline's `platforms:`), and

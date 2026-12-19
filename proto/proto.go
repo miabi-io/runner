@@ -95,6 +95,10 @@ type BuildConfig struct {
 	BuildEnv map[string]string `json:"build_env,omitempty"`
 	// BuildArgs are recorded in image history and readable by anyone who can pull, so never use them for secrets.
 	BuildArgs map[string]string `json:"build_args,omitempty"`
+	// Target builds one stage of a multi-stage Dockerfile; only a runner advertising FeatureBuildOptions honours it.
+	Target string `json:"target,omitempty"`
+	// BuildSecrets are BuildKit secrets by id (RUN --mount=type=secret,id=…), never written to image history.
+	BuildSecrets map[string]string `json:"build_secrets,omitempty"`
 	// NoCache builds every layer from scratch, ignoring any cache the builder
 	NoCache bool `json:"no_cache,omitempty"`
 	// CacheFrom are registry refs to seed the layer cache from. Ignored when NoCache is set.
@@ -110,6 +114,9 @@ const HeaderFeatures = "X-Runner-Features"
 
 // FeatureMultiPlatform means the runner honours BuildConfig.Platforms.
 const FeatureMultiPlatform = "multi-platform"
+
+// FeatureBuildOptions means the runner honours Target, BuildSecrets, and Context on a buildpack build.
+const FeatureBuildOptions = "build-options"
 
 // FeatureResume means a job with a JobKey survives a dropped tunnel and is cancelled only by a Control message.
 const FeatureResume = "resume"

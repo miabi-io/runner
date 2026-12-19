@@ -141,6 +141,11 @@ func (r *buildkitJobRun) build(ctx context.Context, step proto.StepSpec, log fun
 	buildArgs = append(buildArgs, cacheFlags(step.Build)...)
 	// buildctl spells a Dockerfile ARG as `--opt build-arg:KEY=VALUE`.
 	buildArgs = append(buildArgs, buildArgFlags(step.Build, "--opt", "build-arg:")...)
+	if t := buildTarget(step.Build); t != "" {
+		buildArgs = append(buildArgs, "--opt", "target="+t)
+	}
+	secArgs, secEnv := secretFlags(step.Build)
+	buildArgs = append(buildArgs, secArgs...)
 	if ps := platforms(step.Build); len(ps) > 0 {
 		buildArgs = append(buildArgs, "--opt", "platform="+strings.Join(ps, ","))
 		warnEmulators(step.Build, log)
@@ -148,8 +153,8 @@ func (r *buildkitJobRun) build(ctx context.Context, step proto.StepSpec, log fun
 	// Point BuildKit at the per-job docker config for its push credential.
 	name, args := r.buildctlCmd(buildArgs)
 
-	log("building " + ref + " (rootless buildkit, context " + contextLabel(r.workdir, cdir) + cacheNote(step.Build) + platformNote(step.Build) + ")")
-	if code, err := r.e.cmd.run(ctx, r.workdir, nil, log, name, args...); err != nil {
+	log("building " + ref + " (rootless buildkit, context " + contextLabel(r.workdir, cdir) + targetNote(step.Build) + cacheNote(step.Build) + platformNote(step.Build) + ")")
+	if code, err := r.e.cmd.run(ctx, r.workdir, secEnv, log, name, args...); err != nil {
 		return StepResult{}, fmt.Errorf("buildctl: %w", err)
 	} else if code != 0 {
 		return StepResult{Exit: code}, nil

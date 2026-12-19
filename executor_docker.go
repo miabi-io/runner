@@ -222,8 +222,16 @@ func (r *dockerJobRun) build(ctx context.Context, step proto.StepSpec, log func(
 		if builder == "" {
 			builder = r.e.defaultBuilder
 		}
-		log(fmt.Sprintf("building %s with buildpacks (builder %s%s)", tag, builder, cacheNote(step.Build)))
-		name, args := r.authCmd(r.e.pack, packArgs(tag, builder, step.Build)...)
+		if err := checkBuildpackOptions(step.Build); err != nil {
+			return StepResult{}, err
+		}
+		cdir, err := contextDir(r.workdir, step.Build)
+		if err != nil {
+			return StepResult{}, err
+		}
+		rel := contextLabel(r.workdir, cdir)
+		log(fmt.Sprintf("building %s with buildpacks (builder %s, path %s%s)", tag, builder, rel, cacheNote(step.Build)))
+		name, args := r.authCmd(r.e.pack, packArgs(tag, builder, rel, step.Build)...)
 		if code, err := r.e.cmd.run(ctx, r.workdir, nil, log, name, args...); err != nil {
 			return StepResult{}, fmt.Errorf("pack build: %w", err)
 		} else if code != 0 {
@@ -248,11 +256,20 @@ func (r *dockerJobRun) build(ctx context.Context, step proto.StepSpec, log func(
 			return StepResult{}, err
 		}
 		buildArgs = append(buildArgs, buildArgFlags(step.Build, "--build-arg", "")...)
+		if t := buildTarget(step.Build); t != "" {
+			buildArgs = append(buildArgs, "--target", t)
+		}
+		secArgs, secEnv := secretFlags(step.Build)
+		buildArgs = append(buildArgs, secArgs...)
+		if len(secEnv) > 0 {
+			// The classic builder has no secret mounts; older daemons default to it.
+			secEnv = append(secEnv, "DOCKER_BUILDKIT=1")
+		}
 		rel := contextLabel(r.workdir, cdir)
 		buildArgs = append(buildArgs, rel)
-		log("building " + tag + " (context " + rel + cacheNote(step.Build) + ")")
+		log("building " + tag + " (context " + rel + targetNote(step.Build) + cacheNote(step.Build) + ")")
 		name, args := r.authCmd(r.e.docker, buildArgs...)
-		if code, err := r.e.cmd.run(ctx, r.workdir, nil, log, name, args...); err != nil {
+		if code, err := r.e.cmd.run(ctx, r.workdir, secEnv, log, name, args...); err != nil {
 			return StepResult{}, fmt.Errorf("docker build: %w", err)
 		} else if code != 0 {
 			return StepResult{Exit: code}, nil
@@ -308,13 +325,18 @@ func (r *dockerJobRun) buildx(ctx context.Context, step proto.StepSpec, tag stri
 	}
 	args = append(args, buildxCacheFlags(step.Build)...)
 	args = append(args, buildArgFlags(step.Build, "--build-arg", "")...)
+	if t := buildTarget(step.Build); t != "" {
+		args = append(args, "--target", t)
+	}
+	secArgs, secEnv := secretFlags(step.Build)
+	args = append(args, secArgs...)
 	rel := contextLabel(r.workdir, cdir)
 	args = append(args, rel)
 
 	warnEmulators(step.Build, log)
-	log("building " + tag + " (buildx, context " + rel + cacheNote(step.Build) + platformNote(step.Build) + ")")
+	log("building " + tag + " (buildx, context " + rel + targetNote(step.Build) + cacheNote(step.Build) + platformNote(step.Build) + ")")
 	name, cmdArgs := r.buildxCmd(args...)
-	if code, err := r.e.cmd.run(ctx, r.workdir, nil, log, name, cmdArgs...); err != nil {
+	if code, err := r.e.cmd.run(ctx, r.workdir, secEnv, log, name, cmdArgs...); err != nil {
 		return StepResult{}, fmt.Errorf("docker buildx build: %w", err)
 	} else if code != 0 {
 		return StepResult{Exit: code}, nil

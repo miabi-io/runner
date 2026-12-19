@@ -163,6 +163,40 @@ func buildArgFlags(cfg *proto.BuildConfig, flag, prefix string) []string {
 	return out
 }
 
+func buildTarget(cfg *proto.BuildConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.Target)
+}
+
+// Values travel in the child env, not argv, which every local user can read through ps.
+func secretFlags(cfg *proto.BuildConfig) (args, env []string) {
+	if cfg == nil {
+		return nil, nil
+	}
+	for _, k := range sortedKeys(cfg.BuildSecrets) {
+		v := "MIABI_BUILD_SECRET_" + k
+		args = append(args, "--secret", "id="+k+",env="+v)
+		env = append(env, v+"="+cfg.BuildSecrets[k])
+	}
+	return args, env
+}
+
+// Pack has no stage or secret mount, so dropping either would build something other than what was asked.
+func checkBuildpackOptions(cfg *proto.BuildConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	if buildTarget(cfg) != "" {
+		return errors.New("a build target selects a Dockerfile stage; it does not apply to a buildpack build")
+	}
+	if len(cfg.BuildSecrets) > 0 {
+		return errors.New("build secrets are mounted into Dockerfile RUN steps; a buildpack build cannot use them")
+	}
+	return nil
+}
+
 func noCache(cfg *proto.BuildConfig) bool {
 	return cfg != nil && cfg.NoCache
 }
@@ -170,6 +204,13 @@ func noCache(cfg *proto.BuildConfig) bool {
 func cacheNote(cfg *proto.BuildConfig) string {
 	if noCache(cfg) {
 		return ", no cache"
+	}
+	return ""
+}
+
+func targetNote(cfg *proto.BuildConfig) string {
+	if t := buildTarget(cfg); t != "" {
+		return ", target " + t
 	}
 	return ""
 }
@@ -302,10 +343,10 @@ func hasFile(dir, name string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func packArgs(tag, builder string, cfg *proto.BuildConfig) []string {
+func packArgs(tag, builder, path string, cfg *proto.BuildConfig) []string {
 	args := []string{
 		"build", tag,
-		"--path", ".",
+		"--path", path,
 		"--builder", builder,
 		"--docker-host", "inherit",
 		"--trust-builder",
