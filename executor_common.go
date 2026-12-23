@@ -350,7 +350,7 @@ func packArgs(tag, builder, path string, cfg *proto.BuildConfig) []string {
 		"--builder", builder,
 		"--docker-host", "inherit",
 		"--trust-builder",
-		"--pull-policy", "if-not-present",
+		"--pull-policy", "always",
 	}
 	if cfg == nil {
 		return args
