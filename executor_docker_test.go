@@ -747,3 +747,76 @@ func TestBuildStepBuildpackRefusesDockerfileOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestPodmanBuildsAndSteps(t *testing.T) {
+	for engine, podman := range map[string]bool{"Podman Engine\nConmon\n": true, "Engine\ncontainerd\nrunc\n": false} {
+		fc := &fakeCommander{}
+		fc.answer = func(cmd string) (string, error) {
+			if strings.HasPrefix(cmd, "docker version") {
+				return engine, nil
+			}
+			return "reg.example.com/ws-42/web@sha256:cafebabe", nil
+		}
+		run, err := newTestExecutor(t, fc).Begin(context.Background(), proto.JobSpec{RunID: 6, Repository: "reg.example.com/ws-42/web"}, func(string) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer run.Close()
+		for _, step := range []proto.StepSpec{{Name: "build", Uses: "build"}, {Name: "test", Image: "alpine", Run: []string{"true"}}} {
+			if _, err := run.Step(context.Background(), step, func(string) {}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, want := range []string{"docker build -t reg.example.com/ws-42/web:6 --load .", ":/workspace:z ", ":/miabi/env:z "} {
+			if fc.called(want) != podman {
+				t.Errorf("podman=%v: %q called = %v\n%v", podman, want, !podman, fc.calls)
+			}
+		}
+	}
+}
+
+func TestPodmanReportsTheDigestTheRegistryHas(t *testing.T) {
+	const repo = "reg.example.com/ws-42/web"
+	fc := &fakeCommander{}
+	fc.answer = func(cmd string) (string, error) {
+		switch {
+		case strings.HasPrefix(cmd, "docker version"):
+			return "Podman Engine\n", nil
+		case strings.HasPrefix(cmd, "docker inspect"):
+			return repo + "@sha256:local\n" + repo + "@sha256:pushed", nil
+		case strings.HasSuffix(cmd, "@sha256:local"):
+			return "", errors.New("manifest unknown")
+		}
+		return "", nil
+	}
+	run, err := newTestExecutor(t, fc).Begin(context.Background(), proto.JobSpec{RunID: 6, Repository: repo}, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Close()
+	res, err := run.Step(context.Background(), proto.StepSpec{Name: "build", Uses: "build"}, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Digest != "sha256:pushed" {
+		t.Errorf("digest = %q, want the pushed one", res.Digest)
+	}
+}
+
+func TestPodmanIsAskedAgainAfterAFailure(t *testing.T) {
+	down := true
+	fc := &fakeCommander{answer: func(string) (string, error) {
+		if down {
+			return "", errors.New("cannot connect")
+		}
+		return "Podman Engine\n", nil
+	}}
+	e := newTestExecutor(t, fc)
+	if e.isPodman(context.Background()) {
+		t.Fatal("a daemon that is down was taken for Podman")
+	}
+	down = false
+	if !e.isPodman(context.Background()) {
+		t.Fatal("the failed answer was kept")
+	}
+}

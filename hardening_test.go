@@ -25,6 +25,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -198,13 +199,13 @@ func TestBuiltImagesAreRemovedWhenTheJobEnds(t *testing.T) {
 
 func TestDigestForPicksTheJobsRepository(t *testing.T) {
 	digests := []string{"other.example.com/x/y@sha256:old", "reg.example.com/ws/web@sha256:new"}
-	if d := digestFor("reg.example.com/ws/web", digests); d != "sha256:new" {
+	if d := digestsFor("reg.example.com/ws/web", digests); !slices.Equal(d, []string{"sha256:new"}) {
 		t.Errorf("digest = %q", d)
 	}
-	if d := digestFor("docker.io/miabi/web", []string{"miabi/web@sha256:hub"}); d != "sha256:hub" {
+	if d := digestsFor("docker.io/miabi/web", []string{"miabi/web@sha256:hub"}); !slices.Equal(d, []string{"sha256:hub"}) {
 		t.Errorf("hub digest = %q", d)
 	}
-	if d := digestFor("reg.example.com/ws/web", []string{"other.example.com/x/y@sha256:old"}); d != "" {
+	if d := digestsFor("reg.example.com/ws/web", []string{"other.example.com/x/y@sha256:old"}); len(d) != 0 {
 		t.Errorf("took another repository's digest %q", d)
 	}
 }

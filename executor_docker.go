@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jkaninda/logger"
@@ -47,6 +48,29 @@ type dockerExecutor struct {
 	buildxConfig string
 	readDigest   func(metaFile string) (string, error) // injectable for tests
 	hostPaths    *hostPathResolver                     // nil passes workspace paths to docker unchanged
+	podman       atomic.Pointer[bool]                  // nil until the daemon answered
+}
+
+// isPodman reports whether the docker CLI talks to Podman; a daemon that does not answer is asked again next time.
+func (e *dockerExecutor) isPodman(ctx context.Context) bool {
+	if known := e.podman.Load(); known != nil {
+		return *known
+	}
+	out, err := e.cmd.capture(ctx, "", e.docker, "version", "--format", "{{range .Server.Components}}{{println .Name}}{{end}}")
+	if err != nil {
+		return false
+	}
+	podman := strings.Contains(out, "Podman Engine")
+	e.podman.Store(&podman)
+	return podman
+}
+
+// bindSuffix relabels a step's mounts on Podman, where SELinux otherwise denies the step its own workspace.
+func (e *dockerExecutor) bindSuffix(ctx context.Context) string {
+	if e.isPodman(ctx) {
+		return ":z"
+	}
+	return ""
 }
 
 func newDockerExecutor() *dockerExecutor {
@@ -242,6 +266,10 @@ func (r *dockerJobRun) build(ctx context.Context, step proto.StepSpec, log func(
 			return r.buildx(ctx, step, tag, log)
 		}
 		buildArgs := []string{"build", "-t", tag}
+		if r.e.isPodman(ctx) {
+			// Podman has no builder of its own for buildx, whose container keeps the image to itself unless told to load it.
+			buildArgs = append(buildArgs, "--load")
+		}
 		if noCache(step.Build) {
 			buildArgs = append(buildArgs, "--no-cache")
 		}
@@ -396,8 +424,9 @@ func (r *dockerJobRun) container(ctx context.Context, step proto.StepSpec, log f
 	if err != nil {
 		return StepResult{}, err
 	}
+	relabel := r.e.bindSuffix(ctx)
 	cname := fmt.Sprintf("miabi-run-%d-%d-%s", r.job.RunID, step.Ordinal, randomSuffix())
-	args := []string{"run", "--rm", "-w", "/workspace", "-v", workspace + ":/workspace",
+	args := []string{"run", "--rm", "-w", "/workspace", "-v", workspace + ":/workspace" + relabel,
 		"--name", cname, "--label", "io.miabi.runner-run=" + strconv.FormatUint(uint64(r.job.RunID), 10)}
 
 	// `-e NAME` takes the value from our env, so a resolved secret never lands in a readable command line.
@@ -418,7 +447,7 @@ func (r *dockerJobRun) container(ctx context.Context, step proto.StepSpec, log f
 		if err != nil {
 			return StepResult{}, err
 		}
-		args = append(args, "-v", envFile+":/miabi/env", "-e", "MIABI_ENV=/miabi/env")
+		args = append(args, "-v", envFile+":/miabi/env"+relabel, "-e", "MIABI_ENV=/miabi/env")
 	}
 	if len(step.Run) > 0 {
 		args = append(args, "--entrypoint", step.Run[0], step.Image)
@@ -452,24 +481,41 @@ func randomSuffix() string {
 
 // The image can carry digests from other repositories it was pushed to, so take the one for this job's repository.
 func (r *dockerJobRun) digest(ctx context.Context, tag string) (string, error) {
+	podman := r.e.isPodman(ctx)
+	if podman {
+		// Podman recompresses layers as it pushes and only learns the digest the registry got from a pull.
+		if err := r.pull(ctx, tag); err != nil {
+			return "", fmt.Errorf("read back %s: %w", tag, err)
+		}
+	}
 	out, err := r.e.cmd.capture(ctx, "", r.e.docker, "inspect", "--format", "{{range .RepoDigests}}{{println .}}{{end}}", tag)
 	if err != nil {
 		return "", fmt.Errorf("inspect digest: %w", err)
 	}
-	if d := digestFor(r.job.Repository, strings.Fields(out)); d != "" {
-		return d, nil
+	for _, d := range digestsFor(r.job.Repository, strings.Fields(out)) {
+		// Podman lists its own digest too, which the registry does not know.
+		if !podman || r.pull(ctx, r.job.Repository+"@"+d) == nil {
+			return d, nil
+		}
 	}
 	return "", fmt.Errorf("no pushed digest for %s (got %q)", tag, out)
 }
 
-func digestFor(repository string, repoDigests []string) string {
+func (r *dockerJobRun) pull(ctx context.Context, ref string) error {
+	name, args := r.authCmd(r.e.docker, "pull", "-q", ref)
+	_, err := r.e.cmd.capture(ctx, "", name, args...)
+	return err
+}
+
+func digestsFor(repository string, repoDigests []string) []string {
 	want := normalizeRepo(repository)
+	var out []string
 	for _, rd := range repoDigests {
 		if repo, d, ok := strings.Cut(rd, "@"); ok && d != "" && normalizeRepo(repo) == want {
-			return d
+			out = append(out, d)
 		}
 	}
-	return ""
+	return out
 }
 
 // normalizeRepo drops the prefixes docker hides for Docker Hub, so miabi/web and docker.io/miabi/web compare equal.
